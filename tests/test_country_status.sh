@@ -88,7 +88,7 @@ check_description() {
     exit 1
   fi
   [ "$(grep -c '^description=' "$TESTROOT/mod/module.prop")" -eq 1 ]
-  grep -q '^version=v1.5.1$' "$TESTROOT/mod/module.prop"
+  grep -q '^version=v1.5.2$' "$TESTROOT/mod/module.prop"
   grep -q '^id=wifi7_lab_safe$' "$TESTROOT/mod/module.prop"
 }
 

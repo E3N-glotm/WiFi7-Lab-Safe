@@ -16,7 +16,7 @@ OUT=/storage/emulated/0/Download/WiFi7_Capability_status_$(date '+%Y%m%d_%H%M%S'
 
 if [ "$ENABLE_DIAGNOSTICS" = "1" ]; then
 {
-  echo 'WiFi7-Lab-Safe v1.5.1'
+  echo 'WiFi7-Lab-Safe v1.5.2'
   echo "Time: $(date '+%F %T %z')"
   echo "Device: $(getprop ro.product.device)"
   echo "Country apply: $([ "$COUNTRY_RC" -eq 0 ] && echo SUCCESS || echo FAILED) (rc=$COUNTRY_RC)"
