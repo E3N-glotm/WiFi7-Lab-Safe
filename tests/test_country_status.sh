@@ -249,6 +249,92 @@ POWER=$(sh -c '. "$TESTROOT/mod/common.sh"; MOCK_DRIVER=US dump_regulatory_power
 echo "$POWER" | grep -q "6GHz" || { echo "FAIL: 6GHz rows missing"; echo "$POWER"; exit 1; }
 echo "$POWER" | grep "5945" | grep -q "6GHz" || { echo "FAIL: 5945 misclassified"; echo "$POWER"; exit 1; }
 
+# --- v1.5.1 driver-level country self-lock (DRIVER_COUNTRY_LOCK) ---
+# Default OFF must be a no-op: no rmmod/insmod, and it reports itself off.
+printf 'COUNTRY_PROFILE=CUSTOM\nCOUNTRY_CODE=AR\n' > "$TESTROOT/config"
+sh -c '
+  WIFI7_CONF="$TESTROOT/config"
+  WIFI7_LOG="$TESTROOT/lock_off.log"
+  export WIFI7_PROC_MODULES="$TESTROOT/proc_absent"
+  . "$TESTROOT/mod/common.sh"
+  apply_driver_country_lock || exit 1
+  grep -q "driver lock off" "$TESTROOT/lock_off.log" || exit 2
+'
+
+# Enabled but driver absent -> skip cleanly, still a no-op, no rmmod call.
+printf 'COUNTRY_PROFILE=CUSTOM\nCOUNTRY_CODE=AR\nDRIVER_COUNTRY_LOCK=1\n' > "$TESTROOT/config"
+: > "$TESTROOT/proc_absent"
+sh -c '
+  WIFI7_CONF="$TESTROOT/config"
+  WIFI7_LOG="$TESTROOT/lock_absent.log"
+  export WIFI7_PROC_MODULES="$TESTROOT/proc_absent"
+  . "$TESTROOT/mod/common.sh"
+  apply_driver_country_lock || exit 1
+  grep -q "not loaded" "$TESTROOT/lock_absent.log" || exit 2
+'
+
+# Enabled, driver present, .ko discovered, rmmod+insmod succeed -> the lock
+# must pass country_code=<requested> enable_11d=<config> to insmod (the whole
+# point: the country is pinned at insmod time, not via the framework), and
+# must re-enable Wi-Fi afterwards.
+printf 'COUNTRY_PROFILE=CUSTOM\nCOUNTRY_CODE=AR\nDRIVER_COUNTRY_LOCK=1\nDRIVER_COUNTRY_LOCK_11D=0\n' > "$TESTROOT/config"
+mkdir -p "$TESTROOT/mods" "$TESTROOT/calls"
+: > "$TESTROOT/mods/qca_cld3_peach_v2.ko"
+printf 'qca_cld3_peach_v2 1 0 - 0\n' > "$TESTROOT/proc_loaded"
+cat > "$TESTROOT/bin/rmmod" <<'EOF'
+#!/bin/sh
+printf '%s\n' "rmmod $*" >> "$TESTROOT/calls/rmmod.txt"
+exit 0
+EOF
+cat > "$TESTROOT/bin/insmod" <<'EOF'
+#!/bin/sh
+printf '%s\n' "insmod $*" >> "$TESTROOT/calls/insmod.txt"
+exit 0
+EOF
+cat > "$TESTROOT/bin/svc" <<'EOF'
+#!/bin/sh
+printf '%s\n' "svc $*" >> "$TESTROOT/calls/svc.txt"
+exit 0
+EOF
+chmod +x "$TESTROOT/bin/rmmod" "$TESTROOT/bin/insmod" "$TESTROOT/bin/svc"
+sh -c '
+  WIFI7_CONF="$TESTROOT/config"
+  WIFI7_LOG="$TESTROOT/lock_ok.log"
+  export WIFI7_PROC_MODULES="$TESTROOT/proc_loaded"
+  export DRIVER_MODULE_DIR="$TESTROOT/mods"
+  export DRIVER_LOCK_WIFI_DOWN_SEC=0
+  . "$TESTROOT/mod/common.sh"
+  apply_driver_country_lock || exit 1
+  grep -q "qca_cld3_peach_v2.ko country_code=AR enable_11d=0" "$TESTROOT/calls/insmod.txt" || {
+    echo "FAIL: insmod not called with insmod-time country lock"; cat "$TESTROOT/calls/insmod.txt"; exit 2; }
+  grep -qx "svc wifi enable" "$TESTROOT/calls/svc.txt" || exit 3
+  grep -q "SUCCESS driver lock" "$TESTROOT/lock_ok.log" || exit 4
+'
+
+# rmmod failure (e.g. refcnt busy) must NOT leave Wi-Fi disabled and must
+# report the failure instead of claiming success.
+printf 'COUNTRY_PROFILE=CUSTOM\nCOUNTRY_CODE=AR\nDRIVER_COUNTRY_LOCK=1\n' > "$TESTROOT/config"
+cat > "$TESTROOT/bin/rmmod" <<'EOF'
+#!/bin/sh
+printf 'rmmod: module is in use\n' >&2
+exit 1
+EOF
+chmod +x "$TESTROOT/bin/rmmod"
+sh -c '
+  WIFI7_CONF="$TESTROOT/config"
+  WIFI7_LOG="$TESTROOT/lock_rmmodfail.log"
+  export WIFI7_PROC_MODULES="$TESTROOT/proc_loaded"
+  export DRIVER_MODULE_DIR="$TESTROOT/mods"
+  export DRIVER_LOCK_WIFI_DOWN_SEC=0
+  . "$TESTROOT/mod/common.sh"
+  apply_driver_country_lock; rc=$?
+  [ "$rc" -ne 0 ] || exit 1
+  grep -qx "svc wifi enable" "$TESTROOT/calls/svc.txt" || exit 2
+  grep -q "rmmod .* failed" "$TESTROOT/lock_rmmodfail.log" || exit 3
+  ! grep -q "SUCCESS driver lock" "$TESTROOT/lock_rmmodfail.log" || exit 4
+'
+
 echo 'PASS: Magisk status displays real PHY/txpower readbacks, not forged values'
 echo 'PASS: v1.5 capability layer (00 profile, legacy mapping, WCNSS deploy, regdb guard)'
 echo 'PASS: v1.5.1 fixes (END-marker injection, DFS keys, board regdb path, Wiphy phy0, decimal MHz stats, 6GHz power rows)'
+echo 'PASS: v1.5.1 driver-level country self-lock (opt-in, insmod-time country_code, failure keeps Wi-Fi up)'

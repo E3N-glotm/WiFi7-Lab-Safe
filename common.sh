@@ -46,6 +46,28 @@ fi
 # FORCE_WIFI_TOGGLE: 1 = toggle Wi-Fi after WCNSS/regdb deployment so the
 # driver re-reads configuration without a reboot.
 : "${FORCE_WIFI_TOGGLE:=0}"
+# DRIVER_COUNTRY_LOCK: 1 = reload the WLAN driver with the insmod-time
+# parameters country_code=<requested country> enable_11d=<DRIVER_COUNTRY_LOCK_11D>.
+# This is the ONLY way to pin the regulatory domain independently of the
+# country code Android pushes: `cmd wifi force-country-code` is just a runtime
+# hint the framework reverts to the telephony country on the next driver load
+# or reboot, and country_code/enable_11d are read-only once the driver is up,
+# so they can only be set by reloading the driver. Verified on this board: an
+# insmod-reload with country_code=AR enable_11d=0 stayed locked on AR and
+# auto-associated once the AP returned, with no framework override. Off by
+# default because it reloads the driver (a brief Wi-Fi drop, same class as
+# FORCE_WIFI_TOGGLE) and the driver keeps final discretion. Reverting needs no
+# rollback file: the module never edits the on-disk .ko, so a reboot (or
+# uninstall + reboot) returns to the vendor default load.
+: "${DRIVER_COUNTRY_LOCK:=0}"
+# enable_11d value passed to insmod: 0 = keep the locked country and stop
+# following the framework/telephony 802.11d hint; 1 = still accept 11d.
+: "${DRIVER_COUNTRY_LOCK_11D:=0}"
+# Driver module identity for the lock. The .ko is DISCOVERED under
+# DRIVER_MODULE_DIR, never hardcoded, so another board only changes this name.
+: "${DRIVER_MODULE:=qca_cld3_peach_v2}"
+: "${DRIVER_MODULE_DIR:=/vendor/lib/modules}"
+: "${DRIVER_LOCK_WIFI_DOWN_SEC:=4}"
 # Legacy v1.4 keys retained so old configs remain readable; when set they
 # map onto the v1.5 controls below.
 : "${REQUEST_UNRESTRICTED_REGDOMAIN:=0}"
@@ -544,6 +566,72 @@ apply_country_once() {
 
   sleep 1
   country_matches "$want" || return 65
+  return 0
+}
+
+# Is the configured driver module currently loaded? The lock can only reload
+# a driver that is actually up.
+driver_loaded() {
+  grep -q "^${DRIVER_MODULE} " "${WIFI7_PROC_MODULES:-/proc/modules}" 2>/dev/null
+}
+
+# Discover the on-disk .ko for the loaded module; never hardcode the path.
+driver_module_file() {
+  for f in "${DRIVER_MODULE_DIR}/${DRIVER_MODULE}.ko" \
+           "${DRIVER_MODULE_DIR}/${DRIVER_MODULE}.ko.gz"; do
+    [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
+  done
+  return 1
+}
+
+# Reload the driver with an insmod-time country lock (see DRIVER_COUNTRY_LOCK
+# above). Off unless explicitly enabled; on any reload failure Wi-Fi is
+# re-enabled so the device is never left with the radio down.
+apply_driver_country_lock() {
+  [ "$DRIVER_COUNTRY_LOCK" = "1" ] || {
+    log "driver lock off (DRIVER_COUNTRY_LOCK=$DRIVER_COUNTRY_LOCK)"
+    return 0
+  }
+
+  want=$(requested_country)
+  valid_cc "$want" || {
+    log "ERROR driver lock: invalid country '$want'"
+    return 64
+  }
+
+  if ! driver_loaded; then
+    log "driver lock: $DRIVER_MODULE not loaded, nothing to reload"
+    return 0
+  fi
+
+  ko=$(driver_module_file) || {
+    log "ERROR driver lock: no $DRIVER_MODULE.ko under $DRIVER_MODULE_DIR"
+    return 71
+  }
+
+  # The driver only unloads while Wi-Fi is down, so take Wi-Fi down first.
+  svc wifi disable 2>/dev/null
+  sleep "$DRIVER_LOCK_WIFI_DOWN_SEC"
+
+  if ! rmmod "$DRIVER_MODULE" 2>"$LOG.rmmod.err"; then
+    log "ERROR driver lock: rmmod $DRIVER_MODULE failed: $(cat "$LOG.rmmod.err" 2>/dev/null)"
+    rm -f "$LOG.rmmod.err"
+    svc wifi enable 2>/dev/null   # never leave Wi-Fi down after a failed reload
+    return 72
+  fi
+  rm -f "$LOG.rmmod.err"
+
+  if ! insmod "$ko" country_code="$want" enable_11d="$DRIVER_COUNTRY_LOCK_11D" 2>"$LOG.insmod.err"; then
+    log "ERROR driver lock: insmod country_code=$want failed: $(cat "$LOG.insmod.err" 2>/dev/null)"
+    rm -f "$LOG.insmod.err"
+    insmod "$ko" 2>/dev/null       # best-effort unlocked reload so Wi-Fi returns
+    svc wifi enable 2>/dev/null
+    return 73
+  fi
+  rm -f "$LOG.insmod.err"
+
+  svc wifi enable 2>/dev/null
+  log "SUCCESS driver lock: $DRIVER_MODULE reloaded country_code=$want enable_11d=$DRIVER_COUNTRY_LOCK_11D"
   return 0
 }
 

@@ -8,6 +8,7 @@ done
 
 log "service start v1.5.1"
 apply_capability_keepers
+apply_driver_country_lock
 apply_country
 apply_capability_controls
 refresh_module_description || log "WARN cannot update Magisk module status"
