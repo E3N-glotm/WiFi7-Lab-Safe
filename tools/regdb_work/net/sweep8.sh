@@ -20,7 +20,10 @@ probe() {
   echo "  $1 $st $d$n ${p}dBm"
 }
 
-for cc in AR US CA JP AU NZ DE; do
+# control baseline AR, then the alpha2 codes that carry APL25_ETSIC(117) /
+# APL26_ETSIC(114) in the reference dumps (offline lead; live decides), plus
+# US as the known 5835-5895 reference for ch169/173/177.
+for cc in AR AU CX HM NF CK NU NZ US; do
   cmd wifi force-country-code enabled "$cc" >/dev/null 2>&1
   sleep 9
   {
