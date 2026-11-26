@@ -58,3 +58,25 @@
 2. 改**那个**文件的 (5490,5590)→(5490,5730) 边界 + 若需则重算 TLV/CRC；
 3. bind+reboot 读 ch120。若启用 ⇒ **免 ECDSA 的硬件全解锁成立**；若不动 ⇒ reg 实为 amss 内
 BDF 且受 amss ECDSA 覆盖，回到重签路径。
+
+## 2026-11-26 设备实测确证（桥恢复，纯读）——免 ECDSA 路径结构成立 + 旧否证是假阴性
+**OBSERVED**：
+- regdb.bin / regdb_xiaomi.bin 首 4 字节 = `a2 ce 04 00` / `69 e9 04 00`：**TLV 数据，非 ELF**
+  （无 `7f454c46`）⇒ **这一层确实没有 ECDSA 签名**，与 openwrt 免私钥改 regdb 机制一致。
+- 两文件**仅差 623 字节**，且 **offset 0–1 就不同**（`a2ce`↔`69e9`，offset 2–3 都 `0400`=版本）。
+  ⇒ 头 2 字节是一个 **16 位校验字段**（chk.txt 在测：sum[2..end] mod 2^16 / ~sum / -sum）。
+- AR 特征记录 (5490,5590) 偏移**两文件完全相同**：9166 / 9178 / 9190 / 9706。
+- `firmware_mnt` = `/dev/block/sde7` vfat **ro** 挂载 ⇒ 改 regdb 用 bind-mount（不物理写、可回退）。
+- **关键**：我早前"改 regdb 边界无效"那次**只改了 `regdb_xiaomi.bin`，从没测 `regdb.bin`**
+  （两者 md5 不同：xiaomi `bac61efe` / regdb `f5c0dd69`）。固件加载哪个未知（ko 无 regdb.bin 字面量，
+  只有 `hdd_update_regdb_offload_config`/"regdb offload is based on firmware capability"）。
+  ⇒ **那次"regdb 边界不驱动活体表"的否证是双重污染的假阴性**：既可能改错文件，又可能因
+  改了记录**没同步重算头部 2 字节校验**被固件拒（退回默认表）。
+
+**由此，下一次 reboot 实验的正确设计（避免再次假阴性）**：
+1. 先离线/落盘确认头部 2 字节校验算法（chk.txt：比对 header 与 sum[2..end]）。
+2. **同时** bind 改过的 `regdb.bin` **和** `regdb_xiaomi.bin`（覆盖"加载哪个"的不确定性）。
+3. 每个文件改全部 4 处 (5490,5590)→(5490,5730)，**并按算法重算头部 2 字节校验**。
+4. bind+reboot 读 ch120/124/128。启用 ⇒ **免 ECDSA 硬件全解锁成立**；不动 ⇒ reg 源是 amss 内
+   BDF（受 ECDSA 覆盖），回到重签。
+5. 基线仍健康：AR / 5G=22 / 6G=58。
