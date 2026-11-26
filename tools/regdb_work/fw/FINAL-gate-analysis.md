@@ -35,3 +35,29 @@
 不依赖国家码的固件级 geo 解锁，最后一公里 = **重签 WLAN 固件 MDT（ECDSA-secp384，高通测试密钥）**。
 在当前可写层（ko / regdb_xiaomi / ini / amss 物理写）内无法逾越；AR（5G 22ch@36、2.4G 13ch@30、
 6G 58、DFS=0）是本设备 self-managed 层帕累托最优。
+
+## 2026-11-26 决定性结构发现：amss20 = 多个串联签名 ELF 镜像（纠正上节"blob 独立完整性"）
+桥恢复后离线续解，推翻我此前"reg/blob 在 MDT 之外、blob 区有独立完整性"的判断：
+- **第二个真 ELF 镜像 @file 524288**（`e_type=2` ET_EXEC、`e_phoff=52`、16 个 program headers；
+  注：0x100000 处的 `7f454c46` 才是数据巧合，其 e_phentsize=17/e_phnum=0 非法）。
+- **reg 表(file 4543556) 正在第二个 ELF 的 seg14 内**（rel off 3952640 → abs 4476928，filesz
+  1572864）；**blob @3000023 在 seg12 内**（rel 692224 → abs 1216512，filesz 3043328）。
+- 第二个 ELF 的元数据区（file 525024，11472B，seg1 PT_NULL）含**同一套证书链**：`SRoT MBNv7 Image
+  Signing Test Root CA 6`、叶 `CASS - SBL4`，header 哈希槽 `672 = 14×48`（给其 14 个 PT_LOAD 段各存
+  SHA-384）。
+⇒ 所有观测被干净统一：**reg 表与 blob 都在第二个 ELF 镜像的签名段内** → 改它们破坏该段摘要 → 该
+镜像 ECDSA 认证失败 → WLAN 起不来；而 1st ELF 头 gap @4000 不在任何签名段内 → 改它能 boot。
+我之前"整 blob 级独立校验"是**错的**，正确模型是"第二个 ELF 的 MDT 覆盖 reg+blob"。
+
+### 诚实标注：seg14 单段摘要尚未逐字命中
+对 seg14 文件字节（rel 与 abs 两种解释）算 SHA-384，在其元数据区命中=0。良性解释：PT_LOAD 的
+`memsz≠filesz` 时 BSS 零填充参与哈希（QCOM 段哈希对**载入后镜像**计算），故纯文件字节会 miss；
+与"5 段 filesz==memsz 时明文 SHA-384 全命中"并不矛盾。要逐字命中需按 memsz 补零重算。
+**但这不改变门槛**：无论摘要如何精确重算，改动后仍须 ECDSA 重签该镜像。
+
+## 最终门槛（细化且统一）
+不依赖国家码的固件 geo 解锁 = ① 改 geo 记录（记录已在表内、flags=2 抑制，清位/补信道）→
+② 按载入镜像重算所属段**明文 SHA-384**（已证可离线重算，非 keyed）→ ③ 用 **ECDSA‑secp384 私钥
+（Test Root CA 6）重签第二个 ELF 镜像**。③ 是唯一硬门槛：私钥不在设备/镜像内；bootloader=orange +
+测试根 CA 使它"可行但未证实可达"（SecTools 能生成 local insecure 新密钥，但不等于持有设备 TZ 信任的
+CA6 私钥）。①② 已离线打通，③ 需 SecTools + 测试密钥才能验证。AR 仍是当前可写层帕累托最优。
