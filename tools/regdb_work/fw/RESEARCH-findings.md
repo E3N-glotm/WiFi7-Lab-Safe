@@ -39,3 +39,22 @@
 2. **SecTools 自签(local insecure)+烧 test-MRC fuse** → 可改 amss 任意字节；需 EDL 写 fuse，风险高。
 3. **拿到高通 CA6 测试私钥**重签 amss → 理想但私钥不公开。
 4. 收口 v1.5.2：AR(5G22ch@36/2.4G13ch@30/6G58/DFS0)=可写层帕累托最优，已优于任何单国家码。
+
+## 决定性证据（2026-11-26 续）：openwrt 生态天天在改 BDF/regdb，全程不用 ECDSA 私钥
+- openwrt `qca-swiss-army-knife` + `ipq-wifi` + `bdfextractor` 工作流（forum.openwrt.org
+  Qualcommax/ath11k BDF 帖证实）：**提取 → 改 → 重打包 QCA board-2.bin/BDF** 是社区常规操作，
+  用的是公开 Python 工具，**没有任何 ECDSA 签名/私钥**参与。⇒ **BDF/board-2.bin/regdb.bin 是
+  TLV+CRC 校验的数据文件，非 ECDSA 签名**（与 amss20 的 ELF MDT 本质不同）。
+- 这同时回答了"能不能硬破解"：ECDSA(amss20) 破不了；但 **BDF/regdb 这层根本没有 ECDSA**，
+  改 geo 只需改记录 + 重算 TLV/CRC，公开工具就能做。
+- 也回答"有人干过吗"：openwrt 路由器阵营**大量**改 BDF 解锁信道/功率；手机(android)阵营因
+  BDF 通常在只读 modem 分区、且厂商锁，所以少见于手机——但机制上可行。
+
+### 由此收敛的唯一关键未知（决定免重签是否成立）
+本设备是 **android/qcacld**，reg 源在**固件 offload**下取自 regdb.bin/BDF。三个 reg 文件都在
+固件分区(`/vendor/firmware_mnt/image/peach/`: regdb.bin、regdb_xiaomi.bin、amss 内含 BDF)。我早前
+改 `regdb_xiaomi.bin` 边界活体表不动 = **可能改错文件**（假阴性），需 1 次实验确证：
+1. dmesg 看固件实际加载哪个 reg 文件（regdb.bin vs xiaomi vs BDF）；
+2. 改**那个**文件的 (5490,5590)→(5490,5730) 边界 + 若需则重算 TLV/CRC；
+3. bind+reboot 读 ch120。若启用 ⇒ **免 ECDSA 的硬件全解锁成立**；若不动 ⇒ reg 实为 amss 内
+BDF 且受 amss ECDSA 覆盖，回到重签路径。
