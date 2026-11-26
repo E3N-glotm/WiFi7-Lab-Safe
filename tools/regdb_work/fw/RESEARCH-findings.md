@@ -80,3 +80,43 @@ BDF 且受 amss ECDSA 覆盖，回到重签路径。
 4. bind+reboot 读 ch120/124/128。启用 ⇒ **免 ECDSA 硬件全解锁成立**；不动 ⇒ reg 源是 amss 内
    BDF（受 ECDSA 覆盖），回到重签。
 5. 基线仍健康：AR / 5G=22 / 6G=58。
+
+## ★ 2026-11-26 BREAKTHROUGH（reboot 实验确证，推翻"必须 ECDSA 重签"）
+**不依赖国家码的硬件解锁已实机达成。** AR 国家码固定不变的前提下：
+- 操作：物理写 `regdb.bin`（**不是 xiaomi**），把 AR 的 5G 上边界 `5490-5590`→`5490-5730`
+  （4 处 u16 `5590`(d6 15 LE)→`5730`(62 16 LE)，偏移 9168/9180/9192/9708），
+  remount,rw + cp + sync + reboot。
+- 实测（reboot 后，`iw phy` 原始行确认，country 仍 **AR**）：
+  | 项 | 改前 | 改后 |
+  |---|---|---|
+  | 5G 启用数 | 22 | **27** |
+  | ch120–144 | 无 | **全部 @36 dBm 启用**（5600–5720）|
+  | ch149–173 | @36 | @36（不变）|
+  | ch177(5885) | disabled | disabled |
+  | 6G | 58 | **58（保持）** |
+  | DFS 行 | 0 | **0（保持）** |
+  | 2.4G | 13 | **13（保持）** |
+
+### 决定性机理（一次实验同时证三件事）
+1. **iw self-managed 活体表读的是固件加载的 `regdb.bin`** —— 之前只改 `regdb_xiaomi.bin` 故误判
+   "regdb 无效"，那是**改错文件的假阴性**。
+2. **regdb.bin 是 TLV 数据、非 ECDSA**（首 4 字节 `a2 ce 04 00`），物理写它不会触发子系统认证失败
+   （对比改 amss20 blob 必死）。
+3. **头部那 2 字节字段（`a2ce`）固件根本不校验** —— 我改了 payload 没动 header，reg 表照样生效
+   （且 boot 正常、WLAN 起来了）。⇒ 之前纠结的"校验算法没破解"**是个伪问题**，不影响解锁。
+
+### 结论修正
+"不依赖国家码硬件全解锁"的门槛**远低于**先前认定的"ECDSA 重签 amss20"。真实路径 = 改
+`regdb.bin` 里当前国家(AR)记录的频率边界（TLV 明文，无需私钥）。amss20 的 ECDSA 只覆盖
+固件 ELF 段，**不覆盖** firmware_mnt 上独立加载的 regdb.bin。
+
+### 回退与持久性
+- stock 备份：`/data/local/tmp/regdb.bin.stock`(f5c0dd69)、`regdb_xiaomi.bin.stock`(bac61efe)，
+  remount,rw + cp 回 + reboot 即恢复。
+- regdb.bin 改动**跨 reboot 持久**（物理写，不像 bind-mount）。改后 in-place md5=656806fd。
+
+### 待办（封装为模块能力）
+- 把验证有效的 patched regdb.bin 导出入库（设备 `/data/local/tmp/regdb.bin.patch`）。
+- 在 service.sh 增加：开机自动 `cp <patched regdb> -> /vendor/firmware_mnt/image/peach/regdb.bin`
+  （先备份 stock，幂等：仅当 md5≠patched 时写），实现 AR 锁定下 5G 27ch 全解锁随开机自动生效。
+- 可选下一步：再放宽 AR 记录到 `5490-5835` 试解锁 ch177(5885)；并验证 5690 段实际可用吞吐。
