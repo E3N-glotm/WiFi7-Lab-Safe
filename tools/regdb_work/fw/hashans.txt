@@ -1,0 +1,9 @@
+MDT bytes = 2246 (want 11136)
+  seg off=12288   size=88324  sha256 fwd=0 rev=0
+  seg off=102400  size=46812  sha256 fwd=0 rev=0
+  seg off=151552  size=38600  sha256 fwd=0 rev=0
+  seg off=192512  size=11524  sha256 fwd=0 rev=0
+  seg off=204800  size=5680   sha256 fwd=0 rev=0
+TOTAL sha256-of-file-bytes found in MDT = 0
+=> NO plain file-byte SHA-256 anywhere -> keyed (HMAC/CE) or non-file range
+nonzero MDT runs (offset,len) first 20: [(512, 39), (608, 96), (705, 34), (746, 204), (952, 27), (981, 300), (1286, 144), (1431, 51), (1488, 468), (1961, 179), (2146, 50), (2197, 49)]
