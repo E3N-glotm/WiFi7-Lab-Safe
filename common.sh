@@ -606,39 +606,52 @@ driver_loaded() {
 post_lock_reconnect() {
   [ "${DRIVER_LOCK_RECONNECT:-1}" = "1" ] || { log "driver lock reconnect off"; return 0; }
   log "post-lock: re-driving saved-network autoconnect"
+  # v1.6.1: the driver reload recreates wlan0 AFTER the framework already made
+  # its boot auto-association decision, so a fresh interface is left DOWN. The
+  # only reliable re-trigger on this ROM is a clean `svc wifi disable/enable`
+  # (its `cmd wifi` has no scan-results/connect subcommand). The v1.6.0 bug: it
+  # toggled immediately and gave up after 2 fixed cycles (~70s). On slower
+  # boots wpa_supplicant is not ready that early, so the early toggle is a
+  # no-op and the framework only re-joins much later (observed ~25 min of no
+  # Wi-Fi) - which is the "saved Wi-Fi won't auto-connect" the user saw.
+  # Fix: wait for the framework/supplicant to settle, then poll PATIENTLY and
+  # only re-toggle a whole cycle after no link appeared, bounded by TRIES so it
+  # can never loop forever. Once the supplicant is up the framework re-joins by
+  # itself, so most boots succeed on the first poll without any extra toggle.
   wait_wifi_ready || true
-  svc wifi disable >/dev/null 2>&1
-  sleep "${DRIVER_LOCK_RECONNECT_DOWN_SEC:-4}"
-  svc wifi enable  >/dev/null 2>&1
-  # This ROM's `cmd wifi` has no scan-results/connect subcommand, so the only
-  # reliable way to re-trigger ClientModeManager saved-network autojoin after
-  # the reload is a clean svc disable/enable cycle. Verified on device (with the
-  # AP in range): one cycle re-associates wlan0 and the AR force does not drop
-  # the link. If the first cycle does not land within the window (boot timing
-  # can differ from a manual test), escalate to one more cycle.
-  _plr_wait "${DRIVER_LOCK_RECONNECT_WAIT_SEC:-30}" && {
-    log "SUCCESS post-lock: wlan0 re-associated (autoconnect restored)"
-    return 0
-  }
-  log "post-lock: first cycle not connected, escalating to a second cycle"
-  svc wifi disable >/dev/null 2>&1
-  sleep "${DRIVER_LOCK_RECONNECT_DOWN_SEC:-4}"
-  svc wifi enable  >/dev/null 2>&1
-  wait_wifi_ready || true
-  if _plr_wait "${DRIVER_LOCK_RECONNECT_WAIT_SEC:-30}"; then
-    log "SUCCESS post-lock: wlan0 re-associated after 2nd cycle (autoconnect restored)"
-    return 0
-  fi
-  log "note post-lock: wlan0 not confirmed connected after 2 cycles (framework may still be associating, or the saved AP is out of range)"
+  sleep "${DRIVER_LOCK_RECONNECT_SETTLE_SEC:-10}"
+  _wait="${DRIVER_LOCK_RECONNECT_WAIT_SEC:-30}"
+  _tries="${DRIVER_LOCK_RECONNECT_TRIES:-8}"
+  _t=1
+  while [ "$_t" -le "$_tries" ]; do
+    if _plr_wait "$_wait"; then
+      log "SUCCESS post-lock: wlan0 re-associated (autoconnect restored) on cycle $_t/$_tries"
+      return 0
+    fi
+    [ "$_t" -ge "$_tries" ] && break
+    log "post-lock: cycle $_t/$_tries no link, re-toggling radio"
+    svc wifi disable >/dev/null 2>&1
+    sleep "${DRIVER_LOCK_RECONNECT_DOWN_SEC:-4}"
+    svc wifi enable  >/dev/null 2>&1
+    wait_wifi_ready || true
+    _t=$((_t+1))
+  done
+  log "note post-lock: wlan0 not confirmed connected after $_tries cycles ($_tries*${_wait}s) (saved AP out of range, or framework still associating)"
   return 0
 }
 
 # _plr_wait SEC: poll for an associated wlan0 up to SEC seconds; 0 on connect.
+# Also nudges the framework once mid-window so ClientModeManager re-attempts a
+# saved-network join in case the post-reload interface is up but idle.
 _plr_wait() {
-  _lim=${1:-30}; _i=0
+  _lim=${1:-30}; _i=0; _nudged=0
   while [ "$_i" -lt "$_lim" ]; do
     iw dev wlan0 link 2>/dev/null | grep -q "Connected to" && return 0
     sleep 2; _i=$((_i+2))
+    if [ "$_nudged" = 0 ] && [ "$_i" -ge 10 ]; then
+      svc wifi enable >/dev/null 2>&1 || true
+      _nudged=1
+    fi
   done
   return 1
 }
