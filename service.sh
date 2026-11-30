@@ -6,7 +6,14 @@ until [ "$(getprop sys.boot_completed)" = "1" ]; do
   sleep 2
 done
 
-log "service start v1.5.2"
+log "service start v1.6.0"
+
+# v1.6.0 safety net: ensure regdb.bin is unlocked before the driver country
+# lock reloads the driver. post-fs-data normally patches it first; this covers
+# the case where /vendor was not writable at post-fs-data (fresh install, OTA).
+if [ -f "$MODDIR/regdb_unlock.sh" ]; then
+  sh "$MODDIR/regdb_unlock.sh" 2>/dev/null || log "regdb_unlock: non-zero"
+fi
 apply_capability_keepers
 apply_driver_country_lock
 apply_country

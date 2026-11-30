@@ -10,6 +10,12 @@ MODDIR=${0%/*}
 
 revert_capability_controls 2>/dev/null
 
+# v1.6.0: restore the pristine stock regdb.bin from the saved backup so removing
+# the module fully undoes the physical unlock (no leftover widened bounds).
+if [ -f "$MODDIR/regdb_unlock.sh" ]; then
+  sh "$MODDIR/regdb_unlock.sh" revert 2>/dev/null || true
+fi
+
 cmd wifi force-country-code disabled >/dev/null 2>&1
 
 rm -f /data/adb/wifi7_lab_safe.conf

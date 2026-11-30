@@ -68,6 +68,11 @@ fi
 : "${DRIVER_MODULE:=qca_cld3_peach_v2}"
 : "${DRIVER_MODULE_DIR:=/vendor/lib/modules}"
 : "${DRIVER_LOCK_WIFI_DOWN_SEC:=4}"
+# v1.6.0 auto-reconnect guard for the driver lock (see post_lock_reconnect):
+# 1 = after the rmmod/insmod country lock, re-drive saved-network autoconnect.
+: "${DRIVER_LOCK_RECONNECT:=1}"
+: "${DRIVER_LOCK_RECONNECT_DOWN_SEC:=4}"
+: "${DRIVER_LOCK_RECONNECT_WAIT_SEC:=30}"
 # Legacy v1.4 keys retained so old configs remain readable; when set they
 # map onto the v1.5 controls below.
 : "${REQUEST_UNRESTRICTED_REGDOMAIN:=0}"
@@ -342,11 +347,22 @@ detect_regdb_path() {
   # lets an operator pin the exact path. Non-Xiaomi boards simply have no
   # regdb_xiaomi.bin, so the [ -f ] test falls through to regdb.bin.
   # REGDB_SEARCH_GLOBS overrides the list (used by regression tests).
+  #
+  # v1.6.0 CORRECTION: that "host built-in table, regdb swap is a no-op" note
+  # is WRONG and was the source of an earlier false-negative. A controlled
+  # physical edit of /vendor/firmware_mnt/image/peach/regdb.bin (widening the
+  # AR 5G upper bound) DID move the live `iw phy` table (5G 22 -> 27+ under a
+  # fixed AR domain, DFS 0 and 6 GHz 58 preserved). The firmware self-managed
+  # regulatory table is sourced from regdb.bin keyed by the active country.
+  # The ko literal still says regdb_xiaomi.bin, but that file is a decoy here:
+  # editing regdb_xiaomi.bin leaves the table unchanged while editing regdb.bin
+  # changes it. So the plain regdb.bin MUST be the preferred bind target, and
+  # regdb_xiaomi.bin is only a fall-back for boards that lack regdb.bin.
   if [ -n "$REGDB_TARGET" ] && [ -f "$REGDB_TARGET" ]; then
     echo "$REGDB_TARGET"
     return 0
   fi
-  globs=${REGDB_SEARCH_GLOBS:-"/vendor/firmware_mnt/image/*/regdb_xiaomi.bin /vendor/firmware_mnt/image/*/regdb*.bin /vendor/firmware/wlan/*/regdb.bin /vendor/firmware/regdb.bin /vendor/lib64/regdb.bin /vendor/etc/wifi/regdb.bin /vendor/firmware_mnt/image/regdb.bin"}
+  globs=${REGDB_SEARCH_GLOBS:-"/vendor/firmware_mnt/image/*/regdb.bin /vendor/firmware/wlan/*/regdb.bin /vendor/firmware/regdb.bin /vendor/lib64/regdb.bin /vendor/etc/wifi/regdb.bin /vendor/firmware_mnt/image/regdb.bin /vendor/firmware_mnt/image/*/regdb_xiaomi.bin"}
   for p in $globs; do
     if [ -f "$p" ]; then
       echo "$p"
@@ -575,6 +591,58 @@ driver_loaded() {
   grep -q "^${DRIVER_MODULE} " "${WIFI7_PROC_MODULES:-/proc/modules}" 2>/dev/null
 }
 
+# v1.6.0 Wi-Fi auto-reconnect guard (addresses the reported "saved Wi-Fi does
+# not auto-connect after reboot when this module is installed, but does after
+# uninstalling it"). Root cause is NOT the country value: DRIVER_COUNTRY_LOCK
+# does svc wifi disable -> rmmod -> insmod -> svc wifi enable. That recreates
+# wlan0 AFTER the framework has already made its boot auto-association
+# decision, so the fresh interface is left DOWN and never re-associates to the
+# saved network. Uninstalling removes the reload, so stock boot auto-connects.
+# The fix re-drives the framework's saved-network autoconnect once the reloaded
+# driver is up and Wi-Fi is enabled: a clean disable/enable cycle with settling,
+# plus a scan nudge so ClientModeManager re-selects the saved network. This is
+# generic (no SSID/PSK needed) and reversible; set DRIVER_LOCK_RECONNECT=0 to
+# disable and fall back to the v1.5 behaviour.
+post_lock_reconnect() {
+  [ "${DRIVER_LOCK_RECONNECT:-1}" = "1" ] || { log "driver lock reconnect off"; return 0; }
+  log "post-lock: re-driving saved-network autoconnect"
+  wait_wifi_ready || true
+  svc wifi disable >/dev/null 2>&1
+  sleep "${DRIVER_LOCK_RECONNECT_DOWN_SEC:-4}"
+  svc wifi enable  >/dev/null 2>&1
+  # This ROM's `cmd wifi` has no scan-results/connect subcommand, so the only
+  # reliable way to re-trigger ClientModeManager saved-network autojoin after
+  # the reload is a clean svc disable/enable cycle. Verified on device (with the
+  # AP in range): one cycle re-associates wlan0 and the AR force does not drop
+  # the link. If the first cycle does not land within the window (boot timing
+  # can differ from a manual test), escalate to one more cycle.
+  _plr_wait "${DRIVER_LOCK_RECONNECT_WAIT_SEC:-30}" && {
+    log "SUCCESS post-lock: wlan0 re-associated (autoconnect restored)"
+    return 0
+  }
+  log "post-lock: first cycle not connected, escalating to a second cycle"
+  svc wifi disable >/dev/null 2>&1
+  sleep "${DRIVER_LOCK_RECONNECT_DOWN_SEC:-4}"
+  svc wifi enable  >/dev/null 2>&1
+  wait_wifi_ready || true
+  if _plr_wait "${DRIVER_LOCK_RECONNECT_WAIT_SEC:-30}"; then
+    log "SUCCESS post-lock: wlan0 re-associated after 2nd cycle (autoconnect restored)"
+    return 0
+  fi
+  log "note post-lock: wlan0 not confirmed connected after 2 cycles (framework may still be associating, or the saved AP is out of range)"
+  return 0
+}
+
+# _plr_wait SEC: poll for an associated wlan0 up to SEC seconds; 0 on connect.
+_plr_wait() {
+  _lim=${1:-30}; _i=0
+  while [ "$_i" -lt "$_lim" ]; do
+    iw dev wlan0 link 2>/dev/null | grep -q "Connected to" && return 0
+    sleep 2; _i=$((_i+2))
+  done
+  return 1
+}
+
 # Discover the on-disk .ko for the loaded module; never hardcode the path.
 driver_module_file() {
   for f in "${DRIVER_MODULE_DIR}/${DRIVER_MODULE}.ko" \
@@ -632,6 +700,7 @@ apply_driver_country_lock() {
 
   svc wifi enable 2>/dev/null
   log "SUCCESS driver lock: $DRIVER_MODULE reloaded country_code=$want enable_11d=$DRIVER_COUNTRY_LOCK_11D"
+  post_lock_reconnect
   return 0
 }
 

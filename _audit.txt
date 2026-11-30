@@ -1,0 +1,10 @@
+==MODULE-PROP== 
+id=wifi7_lab_safe
+name=WiFi 7 Lab Full Control
+version=v1.6.0
+versionCode=160
+author=E3N
+description=驱动:待读取 | 系统:待读取 | 请求:US | TX:N/A [未验证]
+==CONF-COUNTRY== 
+==COMMON-HAS== 
+==UNINSTALL-HAS== 
