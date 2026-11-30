@@ -685,6 +685,28 @@ apply_driver_country_lock() {
     return 0
   fi
 
+  # v1.6.2 ROOT FIX for the boot autoconnect bug. v1.6.0/1.6.1 reloaded the
+  # driver (rmmod/insmod) every boot, which recreates wlan0 AFTER the
+  # framework already made its saved-network autojoin decision; on this ROM a
+  # later `svc wifi disable/enable` cannot re-trigger that join (verified: 8
+  # bounded cycles over 4.6 min, never re-joined). The self-managed driver
+  # renders its reg_db purely from its alpha2, which it can also take from the
+  # WCNSS ini `gCountryCode` (vendor ships gCountryCodePriority=1), deployed by
+  # post-fs-data BEFORE the first load. If that first load already came up AR,
+  # there is nothing to lock: skip the reload, leave wlan0 untouched, and the
+  # framework boot autojoin runs on the never-recreated interface (the stock
+  # path that is known to auto-connect). The rmmod/insmod stays only as a
+  # fallback for the case where ini injection did not take (fresh OTA etc.).
+  # Disable with DRIVER_LOCK_SKIP_IF_FIRST_LOAD=0 to force the reload every boot.
+  if [ "${DRIVER_LOCK_SKIP_IF_FIRST_LOAD:-1}" = "1" ]; then
+    cur=$(upper "$(driver_country)")
+    if [ "$cur" = "$(upper "$want")" ]; then
+      log "SUCCESS driver already AR on first load (ini gCountryCode) - skipping reload, iface preserved (autoconnect path)"
+      return 0
+    fi
+    log "driver first-load country=${cur:-unknown}, ini lock not effective - falling back to reload"
+  fi
+
   ko=$(driver_module_file) || {
     log "ERROR driver lock: no $DRIVER_MODULE.ko under $DRIVER_MODULE_DIR"
     return 71
