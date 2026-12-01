@@ -5,8 +5,17 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TESTROOT=$(mktemp -d)
 export TESTROOT
 trap 'rm -rf "$TESTROOT"' EXIT HUP INT TERM
-mkdir -p "$TESTROOT/mod" "$TESTROOT/bin"
+# calls/ records mock invocations (iw / rmmod / insmod / svc) so tests can
+# assert on behaviour, not just on log text.
+mkdir -p "$TESTROOT/mod" "$TESTROOT/bin" "$TESTROOT/calls"
 cp "$ROOT/common.sh" "$ROOT/module.prop" "$TESTROOT/mod/"
+# Version is asserted dynamically (below) instead of hardcoded, so a version
+# bump cannot turn the suite red: what must hold is that a description refresh
+# leaves the id/version/versionCode lines byte-identical, not a specific number.
+MODULE_ID=$(sed -n 's/^id=//p' "$ROOT/module.prop")
+MODULE_VERSION=$(sed -n 's/^version=//p' "$ROOT/module.prop")
+MODULE_CODE=$(sed -n 's/^versionCode=//p' "$ROOT/module.prop")
+export MODULE_ID MODULE_VERSION MODULE_CODE
 printf 'COUNTRY_PROFILE=SYSTEM\nCOUNTRY_CODE=CN\n' > "$TESTROOT/config"
 
 cat > "$TESTROOT/mod/probe.sh" <<'EOF'
@@ -49,6 +58,7 @@ case "$1 $2" in
   'phy phy0')
     # real self-managed qca_cld3 refuses with I/O error; MOCK_TXPOWER_SET=ok
     # simulates an nl80211-compliant PHY that accepts the write.
+    printf '%s\n' "$*" >> "$TESTROOT/calls/iw-tx.txt" 2>/dev/null
     if [ "${MOCK_TXPOWER_SET:-refuse}" = "refuse" ]; then
       printf 'command failed: I/O error (-5)\n' >&2
       exit 251
@@ -88,8 +98,9 @@ check_description() {
     exit 1
   fi
   [ "$(grep -c '^description=' "$TESTROOT/mod/module.prop")" -eq 1 ]
-  grep -q '^version=v1.5.2$' "$TESTROOT/mod/module.prop"
-  grep -q '^id=wifi7_lab_safe$' "$TESTROOT/mod/module.prop"
+  grep -q "^version=${MODULE_VERSION}\$" "$TESTROOT/mod/module.prop"
+  grep -q "^versionCode=${MODULE_CODE}\$" "$TESTROOT/mod/module.prop"
+  grep -q "^id=${MODULE_ID}\$" "$TESTROOT/mod/module.prop"
 }
 
 export MOCK_FRAMEWORK=CN MOCK_DRIVER=CN
@@ -273,11 +284,16 @@ sh -c '
   grep -q "not loaded" "$TESTROOT/lock_absent.log" || exit 2
 '
 
-# Enabled, driver present, .ko discovered, rmmod+insmod succeed -> the lock
-# must pass country_code=<requested> enable_11d=<config> to insmod (the whole
-# point: the country is pinned at insmod time, not via the framework), and
-# must re-enable Wi-Fi afterwards.
-printf 'COUNTRY_PROFILE=CUSTOM\nCOUNTRY_CODE=AR\nDRIVER_COUNTRY_LOCK=1\nDRIVER_COUNTRY_LOCK_11D=0\n' > "$TESTROOT/config"
+# Enabled + driver present + reload explicitly requested -> the lock must pass
+# country_code=<requested> enable_11d=<config> to insmod (the country is pinned
+# at insmod time, not via the framework) and must re-enable Wi-Fi afterwards.
+# DRIVER_LOCK_PREFER_FRAMEWORK=0 is required because the v1.6.3+ default no
+# longer reloads at all (see the skip test below); the reload path stays only
+# for boards where a framework force never reaches the self-managed PHY.
+# DRIVER_LOCK_RECONNECT=0 keeps this test about the insmod contract: the real
+# reconnect loop is patient by design (settle + 8 x 30 s), and the mock iw
+# never reports "Connected to", so leaving it on would just burn ~4 minutes.
+printf 'COUNTRY_PROFILE=CUSTOM\nCOUNTRY_CODE=AR\nDRIVER_COUNTRY_LOCK=1\nDRIVER_COUNTRY_LOCK_11D=0\nDRIVER_LOCK_PREFER_FRAMEWORK=0\nDRIVER_LOCK_RECONNECT=0\n' > "$TESTROOT/config"
 mkdir -p "$TESTROOT/mods" "$TESTROOT/calls"
 : > "$TESTROOT/mods/qca_cld3_peach_v2.ko"
 printf 'qca_cld3_peach_v2 1 0 - 0\n' > "$TESTROOT/proc_loaded"
@@ -303,17 +319,39 @@ sh -c '
   export WIFI7_PROC_MODULES="$TESTROOT/proc_loaded"
   export DRIVER_MODULE_DIR="$TESTROOT/mods"
   export DRIVER_LOCK_WIFI_DOWN_SEC=0
+  export DRIVER_LOCK_RECONNECT=0
   . "$TESTROOT/mod/common.sh"
   apply_driver_country_lock || exit 1
+  grep -q "reconnect off" "$TESTROOT/lock_ok.log" || exit 5
   grep -q "qca_cld3_peach_v2.ko country_code=AR enable_11d=0" "$TESTROOT/calls/insmod.txt" || {
     echo "FAIL: insmod not called with insmod-time country lock"; cat "$TESTROOT/calls/insmod.txt"; exit 2; }
   grep -qx "svc wifi enable" "$TESTROOT/calls/svc.txt" || exit 3
   grep -q "SUCCESS driver lock" "$TESTROOT/lock_ok.log" || exit 4
 '
 
+# v1.6.3 default (PREFER_FRAMEWORK unset) with LOCK=1 and a loaded driver:
+# must NOT rmmod/insmod, because recreating wlan0 is what broke the framework
+# saved-network autojoin on this device (verified across 4 cold boots).
+printf 'COUNTRY_PROFILE=CUSTOM\nCOUNTRY_CODE=AR\nDRIVER_COUNTRY_LOCK=1\n' > "$TESTROOT/config"
+rm -f "$TESTROOT/calls/rmmod.txt" "$TESTROOT/calls/insmod.txt"
+sh -c '
+  WIFI7_CONF="$TESTROOT/config"
+  WIFI7_LOG="$TESTROOT/lock_prefer.log"
+  export WIFI7_PROC_MODULES="$TESTROOT/proc_loaded"
+  export DRIVER_MODULE_DIR="$TESTROOT/mods"
+  . "$TESTROOT/mod/common.sh"
+  apply_driver_country_lock || exit 1
+  [ ! -e "$TESTROOT/calls/rmmod.txt" ] || { echo "FAIL: default path reloaded the driver"; exit 2; }
+  [ ! -e "$TESTROOT/calls/insmod.txt" ] || exit 3
+  grep -q "framework force preferred" "$TESTROOT/lock_prefer.log" || exit 4
+'
+
 # rmmod failure (e.g. refcnt busy) must NOT leave Wi-Fi disabled and must
 # report the failure instead of claiming success.
-printf 'COUNTRY_PROFILE=CUSTOM\nCOUNTRY_CODE=AR\nDRIVER_COUNTRY_LOCK=1\n' > "$TESTROOT/config"
+# Reconnect is left ON here to prove the failure path still re-enables the
+# radio; it costs one 30 s wait_wifi_ready timeout because the mock `service`
+# binary is absent, which is acceptable for a negative test.
+printf 'COUNTRY_PROFILE=CUSTOM\nCOUNTRY_CODE=AR\nDRIVER_COUNTRY_LOCK=1\nDRIVER_LOCK_PREFER_FRAMEWORK=0\n' > "$TESTROOT/config"
 cat > "$TESTROOT/bin/rmmod" <<'EOF'
 #!/bin/sh
 printf 'rmmod: module is in use\n' >&2
@@ -334,7 +372,88 @@ sh -c '
   ! grep -q "SUCCESS driver lock" "$TESTROOT/lock_rmmodfail.log" || exit 4
 '
 
+
+# --- v1.6.5 TX power must be state-aware, not a blind per-boot `set txpower` ---
+# Measured on the real device: this self-managed PHY refuses nl80211
+# `set txpower` with I/O error (-5) for BOTH auto and fixed, yet its power
+# readback still moves on its own (8 dBm vs 23 dBm on one static link). The old
+# code sent `set txpower auto` every boot, so the refusal looked like broken
+# power control. These tests pin the new contract.
+mkdir -p "$TESTROOT/calls"
+
+# (1) auto with no fixed override owned -> must NOT touch iw, and must say why.
+printf 'COUNTRY_PROFILE=US\nCOUNTRY_CODE=CN\nTX_POWER_MODE=auto\n' > "$TESTROOT/config"
+rm -f "$TESTROOT/calls/iw-tx.txt" "$TESTROOT/txpower.state"
+sh -c '
+  WIFI7_CONF="$TESTROOT/config" WIFI7_LOG="$TESTROOT/txauto_idle.log"
+  export TXPOWER_STATE="$TESTROOT/txpower.state"
+  . "$TESTROOT/mod/common.sh"
+  apply_tx_power || exit 1
+  [ ! -e "$TESTROOT/calls/iw-tx.txt" ] || { echo "FAIL: auto issued an iw txpower write"; cat "$TESTROOT/calls/iw-tx.txt"; exit 2; }
+  grep -q "no fixed override owned" "$TESTROOT/txauto_idle.log" || exit 3
+'
+
+# (2) fixed accepted by a compliant PHY -> SUCCESS + ownership recorded.
+printf 'COUNTRY_PROFILE=US\nCOUNTRY_CODE=CN\nTX_POWER_MODE=fixed\nTX_POWER_MBM=27000\n' > "$TESTROOT/config"
+rm -f "$TESTROOT/calls/iw-tx.txt" "$TESTROOT/txpower.state"
+sh -c '
+  WIFI7_CONF="$TESTROOT/config" WIFI7_LOG="$TESTROOT/txfix_ok.log"
+  export TXPOWER_STATE="$TESTROOT/txpower.state" MOCK_TXPOWER_SET=ok
+  . "$TESTROOT/mod/common.sh"
+  apply_tx_power || exit 1
+  grep -q "set txpower fixed 27000" "$TESTROOT/calls/iw-tx.txt" || exit 2
+  [ -e "$TESTROOT/txpower.state" ] || { echo "FAIL: accepted fixed override not recorded"; exit 3; }
+  grep -q "SUCCESS txpower fixed" "$TESTROOT/txfix_ok.log" || exit 4
+'
+
+# (3) auto while a fixed override is owned, PHY refuses the restore -> must be a
+# WARN that says the power MODE is unverifiable, must keep the marker, must not
+# claim success, and must propagate the failure code.
+printf 'COUNTRY_PROFILE=US\nCOUNTRY_CODE=CN\nTX_POWER_MODE=auto\n' > "$TESTROOT/config"
+printf 'fixed 27000\n' > "$TESTROOT/txpower.state"
+rm -f "$TESTROOT/calls/iw-tx.txt"
+sh -c '
+  WIFI7_CONF="$TESTROOT/config" WIFI7_LOG="$TESTROOT/txauto_refuse.log"
+  export TXPOWER_STATE="$TESTROOT/txpower.state"
+  . "$TESTROOT/mod/common.sh"
+  apply_tx_power; rc=$?
+  [ "$rc" -ne 0 ] || { echo "FAIL: refused restore reported as success"; exit 1; }
+  grep -q "set txpower auto" "$TESTROOT/calls/iw-tx.txt" || exit 2
+  grep -q "power MODE not verifiable via nl80211" "$TESTROOT/txauto_refuse.log" || exit 3
+  [ -e "$TESTROOT/txpower.state" ] || { echo "FAIL: marker dropped although restore was refused"; exit 4; }
+  ! grep -q "SUCCESS txpower auto" "$TESTROOT/txauto_refuse.log" || exit 5
+'
+
+# (4) explicit reset on a refusing PHY -> honest "not verifiable", marker kept,
+# but reset itself stays non-fatal so uninstall/profile reset never abort.
+rm -f "$TESTROOT/calls/iw-tx.txt"
+printf 'fixed 27000\n' > "$TESTROOT/txpower.state"
+sh -c '
+  WIFI7_CONF="$TESTROOT/config" WIFI7_LOG="$TESTROOT/txreset.log"
+  export TXPOWER_STATE="$TESTROOT/txpower.state"
+  . "$TESTROOT/mod/common.sh"
+  reset_tx_power || exit 1
+  grep -q "set txpower auto" "$TESTROOT/calls/iw-tx.txt" || exit 2
+  grep -q "power MODE not verifiable via nl80211" "$TESTROOT/txreset.log" || exit 3
+  [ -e "$TESTROOT/txpower.state" ] || exit 4
+'
+
+# (5) reset on a compliant PHY -> marker cleared, so a later auto is inert.
+rm -f "$TESTROOT/calls/iw-tx.txt"
+printf 'fixed 27000\n' > "$TESTROOT/txpower.state"
+sh -c '
+  WIFI7_CONF="$TESTROOT/config" WIFI7_LOG="$TESTROOT/txreset_ok.log"
+  export TXPOWER_STATE="$TESTROOT/txpower.state" MOCK_TXPOWER_SET=ok
+  . "$TESTROOT/mod/common.sh"
+  reset_tx_power || exit 1
+  [ ! -e "$TESTROOT/txpower.state" ] || { echo "FAIL: accepted reset left the marker"; exit 2; }
+  grep -q "reset txpower to auto" "$TESTROOT/txreset_ok.log" || exit 3
+'
+
 echo 'PASS: Magisk status displays real PHY/txpower readbacks, not forged values'
 echo 'PASS: v1.5 capability layer (00 profile, legacy mapping, WCNSS deploy, regdb guard)'
 echo 'PASS: v1.5.1 fixes (END-marker injection, DFS keys, board regdb path, Wiphy phy0, decimal MHz stats, 6GHz power rows)'
-echo 'PASS: v1.5.1 driver-level country self-lock (opt-in, insmod-time country_code, failure keeps Wi-Fi up)'
+echo 'PASS: v1.5.1 driver-level country self-lock (opt-in reload, insmod-time country_code, failure keeps Wi-Fi up)'
+echo 'PASS: v1.6.3 country lock defaults to framework force, no interface recreation'
+echo 'PASS: v1.6.x framework-force country lock + regdb content-validation guard'
+echo 'PASS: v1.6.5 state-aware TX power (no blind per-boot set, refusal reported as unverifiable, marker only cleared on success)'

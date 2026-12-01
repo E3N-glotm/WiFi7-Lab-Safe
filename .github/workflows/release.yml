@@ -1,0 +1,100 @@
+name: Publish module release
+
+# Version is read from module.prop instead of hardcoded, so bumping a release
+# can no longer turn CI red: the v1.5.2 workflow grepped for a literal
+# version=v1.5.2 and failed the moment module.prop moved to v1.6.x.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/release.yml"
+      - "module.prop"
+      - "common.sh"
+      - "service.sh"
+      - "post-fs-data.sh"
+      - "action.sh"
+      - "profile.sh"
+      - "uninstall.sh"
+      - "regdb_unlock.sh"
+      - "wifi7_lab_safe.conf"
+      - "wcnss/**"
+      - "tests/test_country_status.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Validate module
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^version=//p' module.prop)
+          CODE=$(sed -n 's/^versionCode=//p' module.prop)
+          ID=$(sed -n 's/^id=//p' module.prop)
+          case "$VERSION" in v[0-9]*) ;; *) echo "bad version '$VERSION'"; exit 1 ;; esac
+          case "$CODE" in ''|*[!0-9]*) echo "bad versionCode '$CODE'"; exit 1 ;; esac
+          [ "$ID" = wifi7_lab_safe ] || { echo "bad id '$ID'"; exit 1; }
+          expect=$(printf '%s' "${VERSION#v}" | tr -d '.')
+          [ "$CODE" = "$expect" ] || { echo "versionCode $CODE != $expect"; exit 1; }
+          for f in common.sh service.sh post-fs-data.sh action.sh profile.sh \
+                   uninstall.sh regdb_unlock.sh; do
+            [ -f "$f" ] && sh -n "$f"
+          done
+          sh tests/test_country_status.sh
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "RELEASE_NAME=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Build Magisk module ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="WiFi7-Lab-Safe-${VERSION}.zip"
+          rm -f "$ZIP"
+          # Package every runtime file the module actually installs. The v1.5.2
+          # workflow omitted regdb_unlock.sh, so its published ZIP could not do
+          # what the repo claimed.
+          zip -9 "$ZIP" \
+            module.prop wifi7_lab_safe.conf common.sh service.sh post-fs-data.sh \
+            action.sh profile.sh uninstall.sh regdb_unlock.sh \
+            README.md README_EN.md
+          if ls wcnss/*.ini >/dev/null 2>&1; then zip -9 "$ZIP" wcnss/*.ini; fi
+          if ls wcnss/*.example >/dev/null 2>&1; then zip -9 "$ZIP" wcnss/*.example; fi
+          sha256sum "$ZIP" | tee SHA256SUMS.txt
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
+
+      - name: Write release notes
+        shell: bash
+        run: |
+          {
+            echo "## WiFi7-Lab ${VERSION}"
+            echo
+            echo "KernelSU / Magisk module for Xiaomi pudding / Qualcomm peach_v2."
+            echo "Every behavioural claim in this project is backed by on-device"
+            echo "measurement; see \`notes/v1.6-regdb-anomaly-findings.md\` for the"
+            echo "measured limits around the regulatory database."
+            echo
+            echo "Install the attached ZIP and reboot. SHA-256 is in SHA256SUMS.txt."
+          } > RELEASE_NOTES.md
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_NAME" >/dev/null 2>&1; then
+            echo "Release $RELEASE_NAME already exists; keeping published artifact unchanged."
+            exit 0
+          fi
+          gh release create "$RELEASE_NAME" "$ZIP" SHA256SUMS.txt \
+            --target "$GITHUB_SHA" \
+            --title "WiFi7-Lab ${VERSION}" \
+            --notes-file RELEASE_NOTES.md

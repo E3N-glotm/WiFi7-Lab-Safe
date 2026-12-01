@@ -149,24 +149,47 @@ tx_power_label() {
   esac
 }
 
+# Ownership marker for a fixed TX-power override this module actually applied.
+# TXPOWER_STATE is overridable so the regression test can point it at a temp
+# path instead of /data/adb.
+txpower_state_file() {
+  printf '%s' "${TXPOWER_STATE:-/data/adb/wifi7_lab_safe.txpower}"
+}
+
 apply_tx_power() {
   # TX power control is request-and-verify: the self-managed PHY may refuse
   # nl80211 txpower writes. The readback value is always reported as-is.
   case "$(upper "$TX_POWER_MODE")" in
     AUTO|'')
-      # Actively restore driver-managed power when switching back from a
-      # previously forced value. A refusal here usually means the PHY never
-      # accepted a fixed override in the first place; log, do not fail.
-      phy=$(first_phy)
-      if [ -n "$phy" ]; then
-        out=$(iw phy "$phy" set txpower auto 2>&1)
-        rc=$?
-        if [ "$rc" -ne 0 ]; then
-          log "note txpower auto not re-applied on $phy (rc=$rc): $out"
-        else
-          log "SUCCESS txpower auto restored on $phy, readback=$(iface_txpower_dbm)"
-        fi
+      # Measured on this self-managed qca_cld3 PEACH_V2 PHY: the generic
+      # nl80211 `set txpower` verb is refused with I/O error (-5) for BOTH
+      # auto and fixed, while the driver keeps adjusting power by itself
+      # (8 dBm and 23 dBm minutes apart on one static ch36/80 MHz link with no
+      # set command in between). So sending `set txpower auto` on every boot
+      # restored nothing; it only emitted a refusal that reads like broken
+      # power control. Default auto is therefore a no-op unless this module
+      # actually owns a fixed override from an earlier run.
+      state=$(txpower_state_file)
+      if [ ! -e "$state" ]; then
+        log "txpower auto: no fixed override owned by this module, power left to the driver (readback=$(iface_txpower_dbm))"
+        return 0
       fi
+      phy=$(first_phy)
+      [ -n "$phy" ] || {
+        log "WARN txpower auto restore skipped: cannot detect phy, fixed state kept in $state"
+        return 65
+      }
+      out=$(iw phy "$phy" set txpower auto 2>&1)
+      rc=$?
+      if [ "$rc" -ne 0 ]; then
+        # Honest outcome: nl80211 cannot confirm or change the power mode on
+        # this PHY. Keep the ownership marker, say nothing about the driver's
+        # internal power control, and do not claim a restore.
+        log "WARN txpower auto restore refused on $phy (rc=$rc): $out | readback=$(iface_txpower_dbm); power MODE not verifiable via nl80211, fixed state kept"
+        return "$rc"
+      fi
+      rm -f "$state"
+      log "SUCCESS txpower auto restored on $phy, readback=$(iface_txpower_dbm)"
       return 0
       ;;
     FIXED)
@@ -186,6 +209,13 @@ apply_tx_power() {
         return "$rc"
       fi
       sleep 1
+      # Only a fixed value the driver really accepted becomes an owned
+      # override, so the auto branch knows a restore is genuinely due later.
+      if printf 'fixed %s\n' "$TX_POWER_MBM" > "$(txpower_state_file)" 2>/dev/null; then
+        :
+      else
+        log "note txpower state file not writable; auto-restore will stay inert"
+      fi
       log "SUCCESS txpower fixed requested=$TX_POWER_MBM millibel readback=$(iface_txpower_dbm)"
       return 0
       ;;
@@ -197,15 +227,22 @@ apply_tx_power() {
 }
 
 reset_tx_power() {
+  # Explicit user request (profile.sh reset / uninstall): always try to hand
+  # power back, but a refusal is reported as unverified rather than as a
+  # completed reset, and the marker is cleared only on success.
   phy=$(first_phy)
-  if [ -n "$phy" ]; then
-    out=$(iw phy "$phy" set txpower auto 2>&1)
-    rc=$?
-    if [ "$rc" -eq 0 ]; then
-      log "reset txpower to auto on $phy"
-    else
-      log "reset txpower auto refused on $phy (rc=$rc): $out"
-    fi
+  state=$(txpower_state_file)
+  if [ -z "$phy" ]; then
+    log "reset txpower: cannot detect phy; fixed state kept"
+    return 0
+  fi
+  out=$(iw phy "$phy" set txpower auto 2>&1)
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    rm -f "$state"
+    log "reset txpower to auto on $phy (readback=$(iface_txpower_dbm))"
+  else
+    log "reset txpower auto refused on $phy (rc=$rc): $out | readback=$(iface_txpower_dbm); power MODE not verifiable via nl80211"
   fi
   return 0
 }

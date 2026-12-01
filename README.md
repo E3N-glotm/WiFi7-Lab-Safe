@@ -2,9 +2,25 @@
 
 **语言：简体中文（当前） | [English](README_EN.md)**
 
-面向 Xiaomi `pudding`、Qualcomm `peach_v2` 的 Magisk 无线功能实验室模块。v1.5 起从"只读诊断"升级为**全能力开放 + 全参数可调**：监管域（任意 ISO 国家码 / 00 世界域）、发射功率（自动 / 固定 dBm）、WCNSS 驱动配置覆盖、regdb 监管数据库替换，全部做成可配置项，随时修改、随时回滚，**不锁死在任何参数上**。
+面向 Xiaomi `pudding`、Qualcomm `peach_v2` 的 KernelSU / Magisk 无线功能实验室模块。v1.5 起从"只读诊断"升级为**全能力开放 + 全参数可调**：监管域（任意 ISO 国家码 / 00 世界域）、发射功率（自动 / 固定 dBm）、WCNSS 驱动配置覆盖、regdb 监管数据库替换，全部做成可配置项，随时修改、随时回滚，**不锁死在任何参数上**。
 
-**当前版本：v1.5.1**（修复版）· [下载 Release](https://github.com/E3N-glotm/WiFi7-Lab-Safe/releases)
+**当前版本：v1.6.5** · [下载 Release](https://github.com/E3N-glotm/WiFi7-Lab-Safe/releases)
+
+## v1.6.x 实测结论（Xiaomi pudding / qca_cld3_peach_v2，逐项真机验证）
+
+默认配置已改为 **AR**（`COUNTRY_PROFILE=CUSTOM` + `COUNTRY_CODE=AR`）：实测它是本机唯一同时满足「无 DFS、无 NO‑IR、6 GHz 全开」的域。装机重启后的实时回读：
+
+| 频段 | 启用 | DFS | NO‑IR | 说明 |
+| --- | --- | --- | --- | --- |
+| 2.4 GHz | **13** / 14 | 0 | 0 | ch14 仅日本 MKKA 域有，且该域功率更低、无 6 GHz |
+| 5 GHz | **27** / 28 | 0 | 0 | ch120‑144 与 ch149‑173 全部开放，上限 **36 dBm** |
+| 6 GHz | **58** / 60 | 0 | 0 | 320 MHz 权限在域内；监管上限 24 dBm（硬件能力 36 dBm） |
+
+- **不靠换国家码解锁**：v1.6.3 起只在 framework 层 `force-country-code`，**不再 rmmod/insmod 重建驱动**。这同时修掉了 v1.5.1 自锁方式导致的「装模块后重启，已保存的 Wi‑Fi 不再自动连接」——重建接口会让 framework 的 saved-network 自动关联失效（已跨 4 次 cold boot 验证自动连接恢复）。
+- **regdb 文件改写默认关闭**（`REGDB_UNLOCK=0`）。冷启动 A/B 实测：固件实际加载的是 **`regdb_xiaomi.bin`**（不是 `regdb.bin`），并且会校验其内容——**任何朴素改字节都会让 WLAN 起不来**（两种互不相关的单点改动都复现）。所以上表的能力来自驱动按 alpha2 渲染的内置监管表，而不是编辑文件。校验和仍未破解，细节见 `notes/v1.6-regdb-anomaly-findings.md`。
+- **已知未解**：5 GHz ch177（5885 MHz）是记录 flag 抑制（放宽频率边界后仍 disabled），非边界受限。
+- **功率语义**：默认 `TX_POWER_MODE=auto`，即**上限拉满、实际发射由驱动按链路自行调节**（实测同一 ch36/80 MHz 链路上读到过 8 与 23 dBm），不是恒满功率。这台 self-managed PHY 的 nl80211 `set txpower`（auto/fixed 都一样）会被驱动拒绝（I/O error ‑5），v1.6.5 起只在模块确实设置过 fixed 时才尝试恢复，并在被拒时如实标注「功率模式无法经该接口验证」，不再谎报成功、也不再产生误导性的每次开机报错。
+- `iw reg get` 里会出现一条 `(5490 - 13313 @ 50)` 的异常宽窗规则：它是 stock 固件自带的，且**承重**（ch120/124/128 仅由它覆盖），5 GHz 仍报告支持 160 MHz，故保留不改。
 
 > [!CAUTION]
 > **仅用于学习、研究及合规实验。** 开放所有能力后，使用无线频谱应自行遵守当地 DFS、AFC、信道、室内/室外及发射功率规定。模块只负责把能力和参数交到你的手里，最终生效以驱动实际接受的状态为准——诊断导出里的每个数值都是**实时回读**，不是配置文件的回显。
@@ -16,7 +32,7 @@
 | 监管域 / 国家码 | `COUNTRY_PROFILE` | `SYSTEM` / `US` / `CA` / `CN` / `JP` / `00`（世界域）/ `CUSTOM` + `COUNTRY_CODE`。哪些 6 GHz / 320 MHz / DFS 信道存在，由所选国家的监管数据库决定 |
 | 发射功率 | `TX_POWER_MODE` / `TX_POWER_MBM` | `auto` = 交给监管域/驱动；`fixed` = 用 nl80211 强制固定功率（millibel，100 = 1 dB，24000 = 24 dBm）。自管理 PHY 可能拒绝/钳位，一切以回读为准 |
 | WCNSS 驱动配置 | `WCNSS_INJECT` | 把 `$MODDIR/wcnss/*.ini` 合并到 `/data/vendor/wifi/`（qcacld 驱动优先读取的路径），覆盖单个键而不重建整个文件；用户键**插入到 vendor 文件的 `END` 标记之前**（qcacld 不读 END 之后的内容） |
-| regdb 监管数据库 | `REGDB_MOUNT` + `$MODDIR/regdb.bin` | 将自定义 `regdb.bin` bind-mount 到检测到的 vendor 路径之上——**直接改监管信道/功率表的底层方式**。vendor 分区原文件永不修改，卸载即还原 |
+| regdb 监管数据库 | `REGDB_MOUNT` + `$MODDIR/regdb.bin`（bind‑mount）；`REGDB_UNLOCK` + `regdb_unlock.sh`（就地改写） | bind‑mount 不改 vendor 分区、卸载即还原；就地改写默认关闭，因为本机固件校验所加载的 `regdb_xiaomi.bin`，朴素改写会让 WLAN 起不来 |
 | 驱动重载（免重启） | `FORCE_WIFI_TOGGLE` | WCNSS/regdb 改动后 Wi-Fi 开关一次让驱动重读配置（只断 Wi-Fi，不断蜂窝/以太网，不重启）；留 0 则下次开机生效 |
 | EHT / MLO / 6 GHz 厂商开关 | `KEEP_EHT` / `KEEP_MLO` | 仅当 ROM 暴露对应属性时才应用，不凭空创建 |
 
@@ -46,21 +62,21 @@
 运行时配置：`/data/adb/wifi7_lab_safe.conf`。默认仓库配置为：
 
 ```ini
-COUNTRY_PROFILE=US
-COUNTRY_CODE=CN
+COUNTRY_PROFILE=CUSTOM
+COUNTRY_CODE=AR            # 实测本机最开放的无 DFS / 无 NO-IR 域
 KEEP_EHT=1
 KEEP_MLO=1
 VERIFY_DRIVER_COUNTRY=1
 ENABLE_DIAGNOSTICS=1
 COUNTRY_STATUS_REFRESH_SEC=300
-TX_POWER_MODE=auto
+TX_POWER_MODE=auto         # 上限拉满，实际发射由驱动按链路调节
 TX_POWER_MBM=24000
 WCNSS_INJECT=1
-REGDB_MOUNT=1
+REGDB_MOUNT=1              # bind-mount 只有在 $MODDIR/regdb.bin 存在时才动作
+REGDB_UNLOCK=0             # 就地改写默认关闭：固件校验 regdb_xiaomi.bin
 FORCE_WIFI_TOGGLE=0
-REQUEST_UNRESTRICTED_REGDOMAIN=0
-REQUEST_FULL_TX_POWER=0
-REQUEST_DISABLE_DFS_AFC=0
+DRIVER_COUNTRY_LOCK=0      # 1 = 额外 rmmod/insmod 钉住国家码（会重建接口）
+DRIVER_LOCK_PREFER_FRAMEWORK=1
 ```
 
 Root 终端使用实际支持的配置文件与脚本：
@@ -111,6 +127,8 @@ sh /data/adb/modules/wifi7_lab_safe/action.sh
 ## 限制与回退
 
 v1.5 提供的是**能力与参数的完整控制权**：可请求世界域（00）、可强制固定发射功率、可用 WCNSS 覆盖和 regdb bind-mount 改变驱动看到的监管表。这些操作都是可逆的：
+
+> v1.6 的重要修正是**边界认知**：本机的监管能力上限由「驱动渲染哪个 alpha2」决定，而不是由能否编辑 regdb 文件决定。把 `REGDB_UNLOCK` 打开去做朴素改写，在本机得到的不是解锁而是 WLAN 无法上电（已实测并保留 stock 备份，可回退）。
 
 - `profile.sh reset` 还原 TX 功率 / WCNSS 覆盖 / regdb 挂载。
 - `uninstall.sh`（随卸载自动执行）完整回滚上述全部控制并清除国家码 override。
