@@ -685,6 +685,25 @@ apply_driver_country_lock() {
     return 0
   fi
 
+  # v1.6.3 ROOT FIX (supersedes the v1.6.2 ini assumption). Verified on device
+  # (bootid eea8b52f): a plain `cmd wifi force-country-code enabled AR` with NO
+  # rmmod/insmod drove the self-managed PHY to AR and produced the full unlock
+  # (2.4G=13 / 5G=27 @36dBm / 6G=58 / DFS=0) while wlan0 stayed Connected the
+  # whole time. The WCNSS-ini route was DISPROVEN the same boot: with the
+  # framework forced to CN and gCountryCode=AR present in
+  # /data/vendor/wifi/WCNSS_qcom_cfg.ini, a parameter-less insmod still came up
+  # CN - the driver follows the framework/telephony country, not the ini.
+  # So AR can be held without ever touching the interface. Keeping wlan0
+  # un-recreated is what makes the framework saved-network boot autojoin work
+  # (the reported bug); the reload was always the cause, and the framework
+  # persists its country override across reboot so the next boot renders AR at
+  # first load on its own. Set DRIVER_COUNTRY_LOCK=1 only on boards where the
+  # framework force does not reach the self-managed PHY.
+  if [ "${DRIVER_LOCK_PREFER_FRAMEWORK:-1}" = "1" ]; then
+    log "driver lock: framework force preferred, no reload (wlan0 preserved for boot autojoin); set DRIVER_COUNTRY_LOCK=1 to reload"
+    return 0
+  fi
+
   # v1.6.2 ROOT FIX for the boot autoconnect bug. v1.6.0/1.6.1 reloaded the
   # driver (rmmod/insmod) every boot, which recreates wlan0 AFTER the
   # framework already made its saved-network autojoin decision; on this ROM a
