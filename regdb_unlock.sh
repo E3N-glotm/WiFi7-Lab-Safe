@@ -31,6 +31,29 @@ mkdir -p "$WORKDIR"
 
 log() { echo "$(date '+%F %T') regdb-unlock: $*" >> "$LOGF" 2>/dev/null; }
 
+# v1.6.4: the physical byte-patch path below is OFF by default, on measured
+# grounds. Cold-boot A/B on this board (peach_v2), each time rebooting and
+# reading back the live PHY:
+#   regdb_xiaomi.bin stock      md5 89f22ecf3e -> WLAN up (wlan1, 703 phy rows)
+#   regdb_xiaomi.bin +6G cap    md5 f211b74d83 -> wlan-if=0, cnss never up
+#   regdb_xiaomi.bin +AR bounds md5 6e5b297625 -> wlan-if=0, cnss never up
+# Two independent single-purpose edits both kept WLAN down, so the firmware
+# validates the CONTENT of the database it loads - and the database it loads is
+# regdb_xiaomi.bin, proven by signature match: the two rules the live table
+# shows, the anomalous (5490 - 13313 @ 50) and the 6 GHz (5925 - 7105 @ 320),
+# occur 4x and 11x in regdb_xiaomi.bin and 0x in regdb.bin (the ko filename
+# literal also names regdb_xiaomi.bin). regdb.bin is therefore never loaded and
+# patching it is inert - which is why an earlier "the firmware does not
+# validate it" conclusion was a false negative. Any naive byte edit now bricks
+# WLAN, so this path needs an explicit REGDB_UNLOCK=1 opt-in, e.g. for a
+# database you actually control and can re-checksum.
+CONF=${WIFI7_CONF:-/data/adb/wifi7_lab_safe.conf}
+[ -r "$CONF" ] && . "$CONF" 2>/dev/null
+if [ "${REGDB_UNLOCK:-0}" != "1" ]; then
+  log "regdb physical patch disabled (REGDB_UNLOCK=${REGDB_UNLOCK:-0}); firmware validates the loaded regdb_xiaomi.bin, a byte edit keeps WLAN down (cold-boot A/B). Set REGDB_UNLOCK=1 to enable."
+  exit 0
+fi
+
 # _mount_root PATH: print the longest mount point from /proc/mounts that is a
 # directory prefix of PATH. On this board regdb.bin lives on the separate
 # /vendor/firmware_mnt mount, so remounting $(dirname TARGET) (= .../peach) is

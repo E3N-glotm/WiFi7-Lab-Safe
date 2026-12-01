@@ -348,16 +348,18 @@ detect_regdb_path() {
   # regdb_xiaomi.bin, so the [ -f ] test falls through to regdb.bin.
   # REGDB_SEARCH_GLOBS overrides the list (used by regression tests).
   #
-  # v1.6.0 CORRECTION: that "host built-in table, regdb swap is a no-op" note
-  # is WRONG and was the source of an earlier false-negative. A controlled
-  # physical edit of /vendor/firmware_mnt/image/peach/regdb.bin (widening the
-  # AR 5G upper bound) DID move the live `iw phy` table (5G 22 -> 27+ under a
-  # fixed AR domain, DFS 0 and 6 GHz 58 preserved). The firmware self-managed
-  # regulatory table is sourced from regdb.bin keyed by the active country.
-  # The ko literal still says regdb_xiaomi.bin, but that file is a decoy here:
-  # editing regdb_xiaomi.bin leaves the table unchanged while editing regdb.bin
-  # changes it. So the plain regdb.bin MUST be the preferred bind target, and
-  # regdb_xiaomi.bin is only a fall-back for boards that lack regdb.bin.
+  # v1.6.4 CORRECTION (supersedes the v1.6.0 note below, which was wrong in the
+  # other direction). Measured on this board by signature match: the two rules
+  # the live self-managed table actually shows - the anomalous (5490 - 13313 @
+  # 50) and the 6 GHz (5925 - 7105 @ 320) - appear 4x and 11x in
+  # /vendor/firmware_mnt/image/peach/regdb_xiaomi.bin and 0x in regdb.bin. The
+  # ko filename literal also names regdb_xiaomi.bin. So regdb_xiaomi.bin IS the
+  # loaded database, and regdb.bin is the inert one. Cold-boot A/B then showed
+  # ANY byte edit to regdb_xiaomi.bin makes the firmware refuse it and WLAN
+  # never comes up, so the earlier claim "the firmware does not validate this
+  # file" was a false-negative caused by editing the inert regdb.bin. Consume
+  # the table as-is: the unlock (5G=27 / 6G=58 / DFS=0) comes from the alpha2
+  # the driver renders, NOT from editing a file.
   if [ -n "$REGDB_TARGET" ] && [ -f "$REGDB_TARGET" ]; then
     echo "$REGDB_TARGET"
     return 0

@@ -6,7 +6,7 @@ until [ "$(getprop sys.boot_completed)" = "1" ]; do
   sleep 2
 done
 
-log "service start v1.6.3"
+log "service start v1.6.4"
 
 # v1.6.0 safety net: ensure regdb.bin is unlocked before the driver country
 # lock reloads the driver. post-fs-data normally patches it first; this covers
