@@ -1,0 +1,10 @@
+E:\dev\WiFi7-Lab-Safe\tools\regdb_work\r00clone.bin
+E:\dev\WiFi7-Lab-Safe\tools\regdb_work\r1.bin
+E:\dev\WiFi7-Lab-Safe\tools\regdb_work\r2.bin
+E:\dev\WiFi7-Lab-Safe\tools\regdb_work\r3.bin
+E:\dev\WiFi7-Lab-Safe\tools\regdb_work\tcap_local.bin
+E:\dev\WiFi7-Lab-Safe\tools\regdb_work\net\giulia_kiwi.bin
+E:\dev\WiFi7-Lab-Safe\tools\regdb_work\net\kiwi_nuwa.bin
+E:\dev\WiFi7-Lab-Safe\tools\regdb_work\net\kiwi_nuwa_lfs.bin
+E:\dev\WiFi7-Lab-Safe\tools\regdb_work\net\kiwi_rokid.bin
+E:\dev\WiFi7-Lab-Safe\tools\regdb_work\net\oplus_kiwi.bin
